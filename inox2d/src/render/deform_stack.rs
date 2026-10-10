@@ -2,11 +2,11 @@ use std::collections::HashMap;
 use std::mem::swap;
 use std::ops::Range;
 
-use glam::Vec2;
+use glam::{Vec2, Vec3, Vec3Swizzles};
 
 use crate::math::deform::{foreign_mesh_combine, linear_combine, Deform};
 use crate::math::triangle::MeshBitMask;
-use crate::node::components::{DeformSource, DeformStack, Mesh, MeshGroupDeform};
+use crate::node::components::{DeformSource, DeformStack, Mesh, MeshGroupDeform, TransformStore};
 use crate::puppet::{InoxNodeTree, Query};
 use crate::render::{InoxNodeUuid, TexturedMeshRenderCtx};
 
@@ -57,7 +57,7 @@ impl DeformStack {
 		&self,
 		uuid: InoxNodeUuid,
 		_nodes: &InoxNodeTree,
-		node_comps: &impl Query,
+		node_comps: &mut impl Query,
 		result: &mut [Vec2],
 		vert_offset: usize,
 		vert_len: usize,
@@ -79,13 +79,9 @@ impl DeformStack {
 					Deform::Direct(ref direct_deform) => {
 						linear_combine(direct_deform, &mut result[vert_offset..(vert_offset + vert_len)]);
 					}
-					Deform::Source(reverse_matrix) => {
+					Deform::Source(reverse_matrix, is_dynamic, translate_children) => {
 						let DeformSource::MeshGroup(source_node) = src else {
 							panic!("Source deform application through params is not supported (or meaningful)");
-						};
-
-						let Some(result_mesh) = node_comps.get::<Mesh>(uuid) else {
-							continue;
 						};
 						let Some(foreign_mesh) = node_comps.get::<Mesh>(*source_node) else {
 							continue;
@@ -121,7 +117,7 @@ impl DeformStack {
 									&mesh_deform_buffer.deform[..],
 								))
 							} else {
-								None
+								panic!("Node {:?} is missing a valid location to store deforms.", source_node);
 							})
 						else {
 							continue;
@@ -132,14 +128,25 @@ impl DeformStack {
 							continue;
 						}
 
-						foreign_mesh_combine(
-							foreign_mesh,
-							foreign_deform,
-							node_comps.get::<MeshBitMask>(*source_node).unwrap(),
-							result_mesh,
-							reverse_matrix,
-							my_deform,
-						);
+						if let Some(result_mesh) = node_comps.get::<Mesh>(uuid) {
+							foreign_mesh_combine(
+								foreign_mesh,
+								foreign_deform,
+								node_comps.get::<MeshBitMask>(*source_node).unwrap(),
+								result_mesh,
+								reverse_matrix,
+								my_deform,
+								is_dynamic,
+							);
+						}
+
+						let source_xform = node_comps.get::<TransformStore>(*source_node).cloned().unwrap();
+
+						if let Some(target_xform) = node_comps.get_mut::<TransformStore>(uuid) {
+							if is_dynamic {
+								target_xform.relative = source_xform.relative.clone();
+							}
+						}
 					}
 				}
 			}
@@ -166,7 +173,7 @@ impl DeformStack {
 					})
 					.or_insert((true, deform));
 			}
-			Deform::Source(_reverse_matrix) => {
+			Deform::Source(_reverse_matrix, is_dynamic, translate_children) => {
 				let DeformSource::MeshGroup(_source_node) = src else {
 					panic!("Source deform application through params is not supported (or meaningful)");
 				};

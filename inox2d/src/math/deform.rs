@@ -12,7 +12,16 @@ pub(crate) enum Deform {
 	///
 	/// The Mat4 specifies the transform from this node's coordinates to the
 	/// source mesh specifying the deformation.
-	Source(Mat4),
+	///
+	/// The first boolean indicates if the deform is dynamic. Only dynamic
+	/// deforms are actually applied to their children; static deforms are
+	/// precalculated.
+	///
+	/// NOTE: The Static behavior goes away in Inochi2D 0.9.
+	///
+	/// The second boolean indicates if the deform also changes the translate
+	/// coordinates of the object.
+	Source(Mat4, bool, bool),
 }
 
 /// Element-wise add a single direct deform up and write result.
@@ -45,6 +54,7 @@ pub(crate) fn foreign_mesh_combine(
 	result_mesh: &Mesh,
 	result_to_foreign: Mat4,
 	result: &mut [Vec2],
+	dynamic: bool,
 ) {
 	if result_mesh.vertices.len() != result.len() {
 		panic!("Trying to combine a foreign mesh deformation with wrong dimensions.");
@@ -52,7 +62,11 @@ pub(crate) fn foreign_mesh_combine(
 
 	let mut triangle_bins = HashMap::new();
 	for (index, (result_vert, result_deform)) in result_mesh.vertices.iter().zip(result.iter()).enumerate() {
-		let result_vert_applied = *result_vert + *result_deform;
+		let result_vert_applied = if dynamic {
+			*result_vert + *result_deform
+		} else {
+			*result_vert
+		};
 		let result_vert_foreign = result_to_foreign * Vec4::new(result_vert_applied.x, result_vert_applied.y, 0.0, 1.0);
 
 		if let Some(triangle_start_index) = testing_mask.test(result_vert_foreign.xy(), foreign_mesh) {
@@ -77,8 +91,19 @@ pub(crate) fn foreign_mesh_combine(
 		//but I'm too lazy to write a binning scheme for triangles.
 		let deforms = deform_by_parent_triangle(&decompose_matrix, triangle[0], &triangle_deforms, verts.iter());
 
-		for (vert_index, deform) in vert_indexes.into_iter().zip(deforms) {
-			result[*vert_index] += deform;
+		for ((vert_index, original_vert), deform) in vert_indexes.into_iter().zip(&*verts).zip(deforms) {
+			if dynamic {
+				let final_vert = *original_vert + deform;
+
+				result[*vert_index] += final_vert - result_mesh.vertices[*vert_index];
+			} else {
+				let mut inverse = result_to_foreign.inverse();
+				inverse.x_axis[3] = 0.0;
+				inverse.y_axis[3] = 0.0;
+				inverse.z_axis[3] = 0.0;
+
+				result[*vert_index] += (inverse * Vec4::new(deform.x, deform.y, 0.0, 1.0)).xy();
+			}
 		}
 	}
 }
