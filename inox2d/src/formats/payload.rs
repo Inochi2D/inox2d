@@ -265,6 +265,12 @@ fn deserialize_meshgroup(obj: JsonObject) -> InoxParseResult<MeshGroup> {
 	})
 }
 
+fn deserialize_composite(obj: JsonObject) -> InoxParseResult<Composite> {
+	Ok(Composite {
+		propagate_meshgroup: obj.get_bool("propagate_meshgroup").unwrap_or(false),
+	})
+}
+
 // deserialization helpers
 
 fn deserialize_f32s(val: &[json::JsonValue]) -> Vec<f32> {
@@ -352,7 +358,7 @@ impl Puppet {
 			}
 			"Composite" => {
 				self.node_comps.add(id, deserialize_drawable(data)?);
-				self.node_comps.add(id, Composite {});
+				self.node_comps.add(id, deserialize_composite(data)?);
 			}
 			"SimplePhysics" => {
 				self.node_comps.add(id, deserialize_simple_physics(data)?);

@@ -6,9 +6,10 @@ use std::mem::swap;
 
 use crate::math::deform::Deform;
 use crate::math::triangle::MeshBitMask;
+use crate::node::components::Composite;
 use crate::node::{
 	components::{
-		DeformSource, DeformStack, Drawable, Mask, Masks, Mesh, MeshGroup, MeshGroupDeform, TransformStore, ZSort,
+		DeformSource, DeformStack, Mask, Masks, Mesh, MeshGroup, MeshGroupDeform, TransformStore, ZSort,
 	},
 	drawables::{CompositeComponents, DrawableKind, TexturedMeshComponents},
 	InoxNodeUuid,
@@ -162,47 +163,57 @@ impl RenderCtx {
 	pub(crate) fn combine_deforms(&mut self, nodes: &InoxNodeTree, world: &mut World) {
 		// Root does not have a deform.
 		for node in nodes.iter().skip(1) {
-			// First, check if our node has a parent mesh that can impose a
-			// deform, and if so, add it to the stack.
+			// Generally, a MeshGroup deforms only direct children.
+			// However, the following child node types will propagate MeshGroup
+			// deforms to their children:
+			//
+			// 1. Composites with the Propagate MeshGroup flag
+			// 2. Nested parts
+			//
+			// The line of propagation must be unbroken from MeshGroup to
+			// descendant. Additionally, a MeshGroup will NEVER propagate
+			// through another MeshGroup.
 			let mut ancestor = nodes.get_parent(node.uuid).uuid;
-			let mut tf_matrix = if let Some(transform_store) = world.get::<TransformStore>(node.uuid) {
-				transform_store.relative.to_matrix()
-			} else {
-				Mat4::IDENTITY
-			};
-
-			let mut found_dynamic = false;
+			let mut tf_matrix = Mat4::IDENTITY;
 
 			while ancestor != nodes.root_node_id {
-				let (dynamic_deform, translate_children) = if let Some(mg) = world.get::<MeshGroup>(ancestor) {
-					(mg.dynamic && !found_dynamic, mg.translate_children)
-				} else {
-					break;
-				};
+				let is_meshgroup = world.get::<MeshGroup>(ancestor).is_some();
+				let has_mesh = world.get::<Mesh>(ancestor).is_some();
+				let is_propagating_composite = world
+					.get::<Composite>(ancestor)
+					.map(|c| c.propagate_meshgroup)
+					.unwrap_or(false);
+				let can_propagate = is_propagating_composite || (has_mesh && !is_meshgroup);
 
-				// We should only use the closest dynamic deform
-				if dynamic_deform {
-					found_dynamic = true;
+				if let Some(transform_store) = world.get::<TransformStore>(node.uuid) {
+					tf_matrix = transform_store.relative.to_matrix().inverse() * tf_matrix;
 				}
 
-				// We need to calculate a testing mask for all our parent
-				// deform meshes.
-				if world.get::<MeshBitMask>(ancestor).is_none() {
-					if let Some(mesh) = world.get::<Mesh>(ancestor) {
-						world.add(ancestor, MeshBitMask::new(mesh));
+				if is_meshgroup {
+					let (dynamic_deform, translate_children) = {
+						let mg = world.get::<MeshGroup>(ancestor).unwrap();
+						(mg.dynamic, mg.translate_children)
+					};
+
+					// We need to calculate a testing mask for the deform mesh.
+					if world.get::<MeshBitMask>(ancestor).is_none() {
+						if let Some(mesh) = world.get::<Mesh>(ancestor) {
+							world.add(ancestor, MeshBitMask::new(mesh));
+						}
 					}
-				}
 
-				if let Some(deform_stack) = world.get_mut::<DeformStack>(node.uuid) {
-					deform_stack.push(
-						DeformSource::MeshGroup(ancestor),
-						Deform::Source(tf_matrix, dynamic_deform, translate_children),
-					);
+					if let Some(deform_stack) = world.get_mut::<DeformStack>(node.uuid) {
+						deform_stack.push(
+							DeformSource::MeshGroup(ancestor),
+							Deform::Source(tf_matrix.inverse(), dynamic_deform, translate_children),
+						);
+					}
+
 					break;
 				}
 
-				if let Some(transform_store) = world.get::<TransformStore>(ancestor) {
-					tf_matrix = transform_store.relative.to_matrix() * tf_matrix;
+				if !can_propagate {
+					break;
 				}
 
 				ancestor = nodes.get_parent(ancestor).uuid;
