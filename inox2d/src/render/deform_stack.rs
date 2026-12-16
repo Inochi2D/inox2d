@@ -87,6 +87,15 @@ impl DeformStack {
 							continue;
 						};
 
+						// NOTE: Inochi2D tests for nodes that subclass
+						// Drawable, except our Drawable component is applied
+						// to things that have blending parameters; while
+						// Inochi2D uses it for things that have a Mesh.
+						let node_is_mesh = node_comps.get::<Mesh>(uuid).is_some();
+						if !(translate_children || node_is_mesh) {
+							continue;
+						}
+
 						if *source_node == uuid {
 							eprintln!("Self-referential deformation is not permitted on node {:?}", uuid);
 							continue;
@@ -138,6 +147,32 @@ impl DeformStack {
 								my_deform,
 								is_dynamic,
 							);
+						} else {
+							let result_mesh = Mesh {
+								vertices: vec![node_comps
+									.get::<TransformStore>(uuid)
+									.unwrap()
+									.relative
+									.translation
+									.xy()],
+								uvs: vec![],
+								indices: vec![],
+								origin: Vec2::ZERO,
+							};
+							let mut result_deform = vec![Vec2::ZERO];
+
+							foreign_mesh_combine(
+								foreign_mesh,
+								foreign_deform,
+								node_comps.get::<MeshBitMask>(*source_node).unwrap(),
+								&result_mesh,
+								reverse_matrix,
+								&mut result_deform,
+								is_dynamic,
+							);
+
+							let target_xform = node_comps.get_mut::<TransformStore>(uuid).unwrap();
+							target_xform.relative.translation += Vec3::new(result_deform[0].x, result_deform[0].y, 0.0);
 						}
 
 						let source_xform = node_comps.get::<TransformStore>(*source_node).cloned().unwrap();
