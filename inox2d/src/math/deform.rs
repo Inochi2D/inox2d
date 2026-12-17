@@ -3,15 +3,15 @@ use glam::{Mat2, Mat4, Vec2, Vec4, Vec4Swizzles};
 use std::collections::HashMap;
 
 /// Different kinds of deform.
-// TODO: Meshgroup.
+#[derive(Clone)]
 pub(crate) enum Deform {
 	/// Specifying a displacement for every vertex.
 	Direct(Vec<Vec2>),
 
 	/// Apply the source's deformation to each vertex.
 	///
-	/// The Mat4 specifies the transform from this node's coordinates to the
-	/// source mesh specifying the deformation.
+	/// The Mat4 parameter is the inverse transformation from the current node
+	/// to parent space.
 	///
 	/// The first boolean indicates if the deform is dynamic. Only dynamic
 	/// deforms are actually applied to their children; static deforms are
@@ -20,7 +20,7 @@ pub(crate) enum Deform {
 	/// NOTE: The Static behavior goes away in Inochi2D 0.9.
 	///
 	/// The second boolean indicates if the deform also changes the translate
-	/// coordinates of the object.
+	/// coordinates of child Parts and MeshGroups.
 	Source(Mat4, bool, bool),
 }
 
