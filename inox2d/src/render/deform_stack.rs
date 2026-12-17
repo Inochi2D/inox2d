@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::mem::swap;
 use std::ops::Range;
@@ -73,7 +74,38 @@ impl DeformStack {
 			.iter_mut()
 			.for_each(|deform| *deform = Vec2::ZERO);
 
-		for (src, (enabled, deform)) in self.stack.iter() {
+		// MeshGroups will apply their deformation after any Direct deform
+		// sources if the source MeshGroup is `dynamic` and the target has a
+		// Mesh. To account for this, we need to sort the stack.
+		let has_mesh = node_comps.get::<Mesh>(uuid).is_some();
+		let mut stack = self.stack.iter().collect::<Vec<_>>();
+		stack.sort_by(|(_, (_, l_deform)), (_, (_, r_deform))| {
+			let (l_is_update_step, l_is_dynamic) = match l_deform {
+				Deform::Direct(_) => (true, false),
+				Deform::Source(_, is_dynamic, _) => (false, *is_dynamic),
+			};
+			let (r_is_update_step, r_is_dynamic) = match r_deform {
+				Deform::Direct(_) => (true, false),
+				Deform::Source(_, is_dynamic, _) => (false, *is_dynamic),
+			};
+
+			let l_is_postprocess = has_mesh && l_is_dynamic;
+			let r_is_postprocess = has_mesh && r_is_dynamic;
+
+			if r_is_postprocess && !l_is_postprocess {
+				Ordering::Less
+			} else if l_is_postprocess && !r_is_postprocess {
+				Ordering::Greater
+			} else if r_is_update_step && !l_is_update_step {
+				Ordering::Less
+			} else if l_is_update_step && !r_is_update_step {
+				Ordering::Greater
+			} else {
+				Ordering::Equal
+			}
+		});
+
+		for (src, (enabled, deform)) in stack {
 			if *enabled {
 				match *deform {
 					Deform::Direct(ref direct_deform) => {
@@ -208,7 +240,7 @@ impl DeformStack {
 					})
 					.or_insert((true, deform));
 			}
-			Deform::Source(_reverse_matrix, is_dynamic, translate_children) => {
+			Deform::Source(_reverse_matrix, _is_dynamic, _translate_children) => {
 				let DeformSource::MeshGroup(_source_node) = src else {
 					panic!("Source deform application through params is not supported (or meaningful)");
 				};
