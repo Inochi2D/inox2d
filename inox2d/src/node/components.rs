@@ -4,6 +4,7 @@ Inochi2D node types to Inox2D components:
 - Part -> Drawable + TexturedMesh + Mesh
 - Composite -> Drawable + Composite
 - SimplePhysics -> SimplePhysics
+- MeshGroup -> MeshGroup + Mesh
 - Custom nodes by inheritance -> Custom nodes by composition
 */
 
@@ -22,8 +23,13 @@ use crate::texture::TextureId;
 
 /// If has this as a component, the node should composite all children
 ///
-/// Empty as only a marker, zsorted children list constructed later on demand
-pub struct Composite {}
+/// A zsorted descendant list is constructed later on demand and stored in the
+/// CompositeRenderCtx component for rendering.
+pub struct Composite {
+	/// Whether or not MeshGroup deforms are allowed to apply to children of
+	/// this Composite.
+	pub propagate_meshgroup: bool,
+}
 
 /* --- DRAWABLE --- */
 
@@ -198,14 +204,25 @@ pub struct Mesh {
 	pub origin: Vec2,
 }
 
+/* --- MESHGROUP --- */
+
+pub struct MeshGroup {
+	pub dynamic: bool,
+	pub translate_children: bool,
+}
+
+/// Temporary storage space for a MeshGroup's deform.
+pub struct MeshGroupDeform {
+	pub deform: Vec<Vec2>,
+}
+
 /* --- DEFORM STACK --- */
 
 /// Source of a deform.
 #[derive(Hash, PartialEq, Eq, Copy, Clone)]
-#[allow(unused)]
 pub(crate) enum DeformSource {
 	Param(ParamUuid),
-	Node(InoxNodeUuid),
+	MeshGroup(InoxNodeUuid),
 }
 
 /// Internal component solving for deforms of a node.

@@ -1,4 +1,9 @@
-use crate::node::components::{TransformStore, ZSort};
+use glam::Mat4;
+
+use crate::{
+	math::{deform::Deform, triangle::MeshBitMask},
+	node::components::{DeformSource, DeformStack, Mesh, MeshGroup, TransformStore, ZSort},
+};
 
 use super::{InoxNodeTree, Puppet, World};
 

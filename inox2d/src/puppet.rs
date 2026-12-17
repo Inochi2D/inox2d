@@ -13,7 +13,7 @@ use crate::render::RenderCtx;
 use meta::PuppetMeta;
 use transforms::TransformCtx;
 pub use tree::InoxNodeTree;
-pub use world::World;
+pub use world::{Partition, Query, World};
 
 /// Inochi2D puppet.
 pub struct Puppet {
@@ -129,6 +129,10 @@ impl Puppet {
 			param_ctx.apply(&self.params, &self.nodes, &mut self.node_comps);
 		}
 
+		if let Some(render_ctx) = self.render_ctx.as_mut() {
+			render_ctx.combine_deforms(&self.nodes, &mut self.node_comps);
+		}
+
 		if let Some(transform_ctx) = self.transform_ctx.as_mut() {
 			transform_ctx.update(&self.nodes, &mut self.node_comps);
 		}
@@ -159,6 +163,10 @@ impl Puppet {
 					.expect("Param name returned by .step() must exist.");
 			}
 			param_ctx.apply(&self.params, &self.nodes, &mut self.node_comps);
+
+			if let Some(render_ctx) = self.render_ctx.as_mut() {
+				render_ctx.combine_deforms(&self.nodes, &mut self.node_comps);
+			}
 
 			transform_ctx.update(&self.nodes, &mut self.node_comps);
 		}

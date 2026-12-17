@@ -4,14 +4,20 @@ mod vertex_buffers;
 use std::collections::HashSet;
 use std::mem::swap;
 
+use crate::math::deform::Deform;
+use crate::math::triangle::MeshBitMask;
+use crate::node::components::Composite;
 use crate::node::{
-	components::{DeformStack, Mask, Masks, ZSort},
+	components::{
+		DeformSource, DeformStack, Mask, Masks, Mesh, MeshGroup, MeshGroupDeform, TransformStore, ZSort,
+	},
 	drawables::{CompositeComponents, DrawableKind, TexturedMeshComponents},
 	InoxNodeUuid,
 };
 use crate::params::BindingValues;
 use crate::puppet::{InoxNodeTree, Puppet, World};
 
+use glam::{Mat4, Vec2};
 pub use vertex_buffers::VertexBuffers;
 
 /// Additional info per node for rendering a TexturedMesh:
@@ -52,6 +58,12 @@ impl RenderCtx {
 			param.1.bindings.iter().for_each(|b| {
 				if matches!(b.values, BindingValues::Deform(_)) {
 					nodes_to_deform.insert(b.node);
+
+					// Any node that can accept deformations may potentially
+					// pass them on to their children.
+					for child in nodes.get_descendents(b.node) {
+						nodes_to_deform.insert(child.uuid);
+					}
 				}
 			});
 		}
@@ -111,6 +123,18 @@ impl RenderCtx {
 					}
 				};
 			}
+
+			// MeshGroup isn't drawable, but we still need to make sure it
+			// gets a deform stack
+			if comps.get::<MeshGroup>(node.uuid).is_some() {
+				if let Some(mesh) = comps.get::<Mesh>(node.uuid) {
+					// This is not actually drawable, but we need to give
+					// it the same components...
+					let vert_count = mesh.vertices.len();
+
+					comps.add(node.uuid, DeformStack::new(vert_count));
+				}
+			}
 		}
 
 		let mut root_drawables_zsorted = Vec::new();
@@ -132,7 +156,125 @@ impl RenderCtx {
 		}
 	}
 
-	/// Update zsort-ordered info and deform buffer content inside self, according to updated puppet.
+	/// Combine deform stacks and update any transforms affected by them.
+	///
+	/// This must be called BEFORE TransformCtx.update() which freezes
+	/// transforms, as deforms can update the transforms.
+	pub(crate) fn combine_deforms(&mut self, nodes: &InoxNodeTree, world: &mut World) {
+		// Root does not have a deform.
+		for node in nodes.iter().skip(1) {
+			// Generally, a MeshGroup deforms only direct children.
+			// However, the following child node types will propagate MeshGroup
+			// deforms to their children:
+			//
+			// 1. Composites with the Propagate MeshGroup flag
+			// 2. Nested parts
+			//
+			// The line of propagation must be unbroken from MeshGroup to
+			// descendant. Additionally, a MeshGroup will NEVER propagate
+			// through another MeshGroup.
+			let mut ancestor = nodes.get_parent(node.uuid).uuid;
+			let mut tf_matrix = Mat4::IDENTITY;
+
+			while ancestor != nodes.root_node_id {
+				let is_meshgroup = world.get::<MeshGroup>(ancestor).is_some();
+				let has_mesh = world.get::<Mesh>(ancestor).is_some();
+				let is_propagating_composite = world
+					.get::<Composite>(ancestor)
+					.map(|c| c.propagate_meshgroup)
+					.unwrap_or(false);
+				let can_propagate = is_propagating_composite || (has_mesh && !is_meshgroup);
+
+				if let Some(transform_store) = world.get::<TransformStore>(node.uuid) {
+					tf_matrix = transform_store.relative.to_matrix().inverse() * tf_matrix;
+				}
+
+				if is_meshgroup {
+					let (dynamic_deform, translate_children) = {
+						let mg = world.get::<MeshGroup>(ancestor).unwrap();
+						(mg.dynamic, mg.translate_children)
+					};
+
+					// We need to calculate a testing mask for the deform mesh.
+					if world.get::<MeshBitMask>(ancestor).is_none() {
+						if let Some(mesh) = world.get::<Mesh>(ancestor) {
+							world.add(ancestor, MeshBitMask::new(mesh));
+						}
+					}
+
+					if let Some(deform_stack) = world.get_mut::<DeformStack>(node.uuid) {
+						deform_stack.push(
+							DeformSource::MeshGroup(ancestor),
+							Deform::Source(tf_matrix.inverse(), dynamic_deform, translate_children),
+						);
+					}
+
+					break;
+				}
+
+				if !can_propagate {
+					break;
+				}
+
+				ancestor = nodes.get_parent(ancestor).uuid;
+			}
+
+			// Ensure meshgroups have an allocated deform block
+			if world.get::<MeshGroup>(node.uuid).is_some() && world.get::<MeshGroupDeform>(node.uuid).is_none() {
+				let count = world
+					.get::<Mesh>(node.uuid)
+					.expect("all meshgroups have a mesh")
+					.vertices
+					.len();
+				world.add(
+					node.uuid,
+					MeshGroupDeform {
+						deform: vec![Vec2::ZERO; count],
+					},
+				);
+			}
+
+			let (stacks, mut comps) = world.as_partition().split_by_component::<DeformStack>();
+
+			if let Some(render_ctx) = comps.get::<TexturedMeshRenderCtx>(node.uuid) {
+				let vert_offset = render_ctx.vert_offset as usize;
+				let vert_len = render_ctx.vert_len;
+
+				if let Some(deform_stack) = stacks.get::<DeformStack>(node.uuid) {
+					deform_stack.combine(
+						node.uuid,
+						nodes,
+						&mut comps,
+						&mut self.vertex_buffers.deforms,
+						vert_offset,
+						vert_len,
+					);
+				}
+			} else if comps.get::<MeshGroupDeform>(node.uuid).is_some() {
+				//Meshgroups aren't drawable, but we still need to deform them
+				//so child nodes can reference their deformations.
+				let mut deform = vec![Vec2::ZERO; 0];
+				if let Some(prealloc) = comps.get_mut::<MeshGroupDeform>(node.uuid) {
+					swap(&mut deform, &mut prealloc.deform);
+				} else {
+					unreachable!();
+				}
+
+				let len = deform.len();
+
+				if let Some(deform_stack) = stacks.get::<DeformStack>(node.uuid) {
+					deform_stack.combine(node.uuid, nodes, &mut comps, &mut deform, 0, len);
+				}
+
+				comps
+					.get_mut::<MeshGroupDeform>(node.uuid)
+					.expect("valid deform scratch buffer")
+					.deform = deform;
+			};
+		}
+	}
+
+	/// Update zsort-ordered info inside self, according to updated puppet.
 	pub(crate) fn update(&mut self, nodes: &InoxNodeTree, comps: &mut World) {
 		let mut root_drawable_uuid_zsort_vec = Vec::<(InoxNodeUuid, f32)>::new();
 
@@ -179,20 +321,9 @@ impl RenderCtx {
 								.zsorted_children_list,
 						);
 					}
-					// for TexturedMesh, obtain and write deforms into vertex_buffer
-					DrawableKind::TexturedMesh(..) => {
-						// A TexturedMesh not having an associated DeformStack means it will not be deformed at all, skip.
-						if let Some(deform_stack) = comps.get::<DeformStack>(node.uuid) {
-							let render_ctx = comps.get::<TexturedMeshRenderCtx>(node.uuid).unwrap();
-							let vert_offset = render_ctx.vert_offset as usize;
-							let vert_len = render_ctx.vert_len;
-							deform_stack.combine(
-								nodes,
-								comps,
-								&mut self.vertex_buffers.deforms[vert_offset..(vert_offset + vert_len)],
-							);
-						}
-					}
+					// Nothing to do here - we should have already combined our
+					// deforms by now.
+					DrawableKind::TexturedMesh(..) => {}
 				}
 			}
 		}
@@ -337,7 +468,7 @@ impl<T: InoxRenderer> InoxRendererExt for T {
 	///
 	/// This does not guarantee the display of a puppet on screen due to these possible reasons:
 	/// - Only provided `InoxRenderer` method implementations are called.
-	/// 
+	///
 	/// For example, maybe the caller still need to transfer content from a texture buffer to the screen surface buffer.
 	/// - The provided `InoxRender` implementation is wrong.
 	/// - `puppet` here does not belong to the `model` this `renderer` is initialized with. This will likely result in panics for non-existent node uuids.

@@ -213,15 +213,28 @@ fn deserialize_drawable(obj: JsonObject) -> InoxParseResult<Drawable> {
 }
 
 fn deserialize_mesh(obj: JsonObject) -> InoxParseResult<Mesh> {
+	let vertices = deserialize_vec2s_flat(obj.get_list("verts")?)?;
+	let uvs: InoxParseResult<Vec<Vec2>> = (|| Ok(deserialize_vec2s_flat(obj.get_list("uvs")?)?))();
+
+	let indices = if let Ok(indices) = obj.get_list("indices") {
+		indices.iter().map_while(JsonValue::as_u32).collect::<Vec<_>>()
+	} else {
+		//Some meshes have null/undefined indices instead of an empty list
+		vec![]
+	};
+
+	let origin = obj.get_vec2("origin").unwrap_or_default();
+
+	let uvs = match uvs {
+		Ok(uvs) => uvs,
+		Err(e) => vec![],
+	};
+
 	Ok(Mesh {
-		vertices: deserialize_vec2s_flat(obj.get_list("verts")?)?,
-		uvs: deserialize_vec2s_flat(obj.get_list("uvs")?)?,
-		indices: obj
-			.get_list("indices")?
-			.iter()
-			.map_while(JsonValue::as_u32)
-			.collect::<Vec<_>>(),
-		origin: obj.get_vec2("origin").unwrap_or_default(),
+		vertices,
+		uvs,
+		indices,
+		origin,
 	})
 }
 
@@ -244,6 +257,21 @@ fn deserialize_transform(obj: JsonObject) -> InoxParseResult<TransformOffset> {
 		pixel_snap: obj.get_bool("pixel_snap").unwrap_or_default(),
 	})
 }
+
+fn deserialize_meshgroup(obj: JsonObject) -> InoxParseResult<MeshGroup> {
+	Ok(MeshGroup {
+		dynamic: obj.get_bool("dynamic_deformation")?,
+		translate_children: obj.get_bool("translate_children")?,
+	})
+}
+
+fn deserialize_composite(obj: JsonObject) -> InoxParseResult<Composite> {
+	Ok(Composite {
+		propagate_meshgroup: obj.get_bool("propagate_meshgroup").unwrap_or(false),
+	})
+}
+
+// deserialization helpers
 
 fn deserialize_f32s(val: &[json::JsonValue]) -> Vec<f32> {
 	val.iter().filter_map(JsonValue::as_f32).collect::<Vec<_>>()
@@ -330,10 +358,15 @@ impl Puppet {
 			}
 			"Composite" => {
 				self.node_comps.add(id, deserialize_drawable(data)?);
-				self.node_comps.add(id, Composite {});
+				self.node_comps.add(id, deserialize_composite(data)?);
 			}
 			"SimplePhysics" => {
 				self.node_comps.add(id, deserialize_simple_physics(data)?);
+			}
+			"MeshGroup" => {
+				self.node_comps.add(id, deserialize_meshgroup(data)?);
+				self.node_comps
+					.add(id, vals("mesh", deserialize_mesh(data.get_object("mesh")?))?);
 			}
 			custom => {
 				if let Some(func) = load_node_data_custom {

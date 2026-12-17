@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::{vec2, Vec2};
 
@@ -11,7 +11,7 @@ use crate::node::{
 	components::{DeformSource, DeformStack, Mesh, TransformStore, ZSort},
 	InoxNodeUuid,
 };
-use crate::puppet::{InoxNodeTree, Puppet, World};
+use crate::puppet::{InoxNodeTree, Partition, Puppet, World};
 
 /// Parameter binding to a node. This allows to animate a node based on the value of the parameter that owns it.
 pub struct Binding {
@@ -70,12 +70,17 @@ pub struct Param {
 }
 
 impl Param {
+	/// Iterate all bindings
+	pub(crate) fn iter_bindings(&self) -> impl Iterator<Item = &Binding> {
+		self.bindings.iter()
+	}
+
 	/// Internal function that modifies puppet components according to one param set.
 	/// Must be only called ONCE per frame to ensure correct behavior.
 	///
 	/// End users may repeatedly apply a same parameter for multiple times in between frames,
 	/// but other facilities should be present to make sure this `apply()` is only called once per parameter.
-	pub(crate) fn apply(&self, val: Vec2, nodes: &InoxNodeTree, comps: &mut World) {
+	pub(crate) fn apply(&self, val: Vec2, nodes: &InoxNodeTree, comps: &mut Partition<'_>) {
 		let val = val.clamp(self.min, self.max);
 		let val_normed = (val - self.min) / (self.max - self.min);
 
@@ -108,6 +113,10 @@ impl Param {
 
 		// Apply offset on each binding
 		for binding in &self.bindings {
+			if !comps.contains(binding.node) {
+				continue;
+			}
+
 			let range_in = InterpRange::new(
 				vec2(self.axis_points.x[x_mindex], self.axis_points.y[y_mindex]),
 				vec2(self.axis_points.x[x_maxdex], self.axis_points.y[y_maxdex]),
@@ -265,14 +274,40 @@ impl ParamCtx {
 	}
 
 	/// Modify components as specified by all params. Must be called ONCE per frame.
+	#[cfg(not(feature = "rayon"))]
 	pub(crate) fn apply(&self, params: &HashMap<String, Param>, nodes: &InoxNodeTree, comps: &mut World) {
 		// a correct implementation should not care about the order of `.apply()`
 		for (param_name, val) in self.values.iter() {
 			// TODO: a correct implementation should not fail on param value (0, 0)
 			if *val != Vec2::ZERO {
-				params.get(param_name).unwrap().apply(*val, nodes, comps);
+				params
+					.get(param_name)
+					.unwrap()
+					.apply(*val, nodes, &mut comps.as_partition());
 			}
 		}
+	}
+
+	/// Modify components as specified by all params. Must be called ONCE per frame.
+	#[cfg(feature = "rayon")]
+	pub(crate) fn apply(&self, params: &HashMap<String, Param>, nodes: &InoxNodeTree, comps: &mut World) {
+		let mut bindings_bucket = HashSet::new();
+
+		for (param_name, val) in self.values.iter() {
+			// TODO: a correct implementation should not fail on param value (0, 0)
+			if *val != Vec2::ZERO {
+				for node in params.get(param_name).unwrap().iter_bindings().map(|b| b.node) {
+					bindings_bucket.insert(node);
+				}
+			}
+		}
+
+		let accessed_nodes: Vec<_> = bindings_bucket.iter().copied().collect();
+		comps.with_node_partitions(accessed_nodes.as_slice(), |mut comps, _| {
+			for (param_name, val) in self.values.iter() {
+				params.get(param_name).unwrap().apply(*val, nodes, &mut comps);
+			}
+		})
 	}
 }
 
