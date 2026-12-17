@@ -6,9 +6,6 @@ use std::collections::{HashMap, HashSet};
 use std::hash::RandomState;
 use std::mem::{size_of, transmute, ManuallyDrop, MaybeUninit};
 
-use rayon::current_num_threads;
-use rayon::prelude::*;
-
 use super::InoxNodeUuid;
 
 // to keep the provenance of the pointer in Vec (or any data struct that contains pointers),
@@ -181,6 +178,7 @@ impl World {
 	///
 	/// This function splits the world node-wise into chunks and provides
 	/// each partition to the provided callback in a separate thread.
+	#[cfg(feature = "rayon")]
 	pub fn with_node_partitions<F>(&mut self, nodes: &[InoxNodeUuid], your_fn: F)
 	where
 		F: for<'b> Fn(Partition<'b>, &[InoxNodeUuid]) + Sync,
@@ -195,6 +193,7 @@ impl World {
 	///
 	/// This function splits the world node-wise into chunks and provides
 	/// each partition to the provided callback in a separate thread.
+	#[cfg(feature = "rayon")]
 	pub fn with_node_partitions_map<F, T>(&mut self, nodes: &[InoxNodeUuid], your_fn: F) -> Vec<T>
 	where
 		F: for<'b> Fn(Partition<'b>, &[InoxNodeUuid]) -> T + Sync,
@@ -353,6 +352,7 @@ impl<'a> Partition<'a> {
 	/// This function splits the partition node-wise into chunks and provides
 	/// each split of the partition to the provided callback in a separate
 	/// thread.
+	#[cfg(feature = "rayon")]
 	pub fn with_node_partitions<F>(&mut self, nodes: &[InoxNodeUuid], your_fn: F)
 	where
 		F: for<'b> Fn(Partition<'b>, &[InoxNodeUuid]) + Sync,
@@ -368,11 +368,14 @@ impl<'a> Partition<'a> {
 	/// This function splits the partition node-wise into chunks and provides
 	/// each split of the partition to the provided callback in a separate
 	/// thread.
+	#[cfg(feature = "rayon")]
 	pub fn with_node_partitions_map<F, T>(&mut self, nodes: &[InoxNodeUuid], your_fn: F) -> Vec<T>
 	where
 		F: for<'b> Fn(Partition<'b>, &[InoxNodeUuid]) -> T + Sync,
 		T: Send,
 	{
+		use rayon::current_num_threads;
+		use rayon::prelude::*;
 		// SAFETY: We must filter duplicates from `nodes` to ensure disjoint
 		// partitions.
 		//
